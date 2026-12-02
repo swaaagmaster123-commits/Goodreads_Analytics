@@ -1,150 +1,105 @@
-import streamlit as st
 import pandas as pd
+import streamlit as st
 
 
-def render(data):
-
-    st.title("📚 Explore Books")
-    st.write("Search and discover books from Goodreads.")
-
-    books = data["books"].copy()
+def render(books):
+    """Render search, filtering, and details for a books DataFrame."""
+    st.header("📚 Explore Books")
+    st.write("Search, filter, and compare books in the Goodreads collection.")
 
     if books.empty:
-        st.warning("No books available.")
+        st.warning("No books are available.")
         return
 
-    books["average_rating"] = pd.to_numeric(
-        books["average_rating"], errors="coerce"
-    )
+    books = books.copy()
+    for column in ("average_rating", "ratings_count", "original_publication_year"):
+        if column in books.columns:
+            books[column] = pd.to_numeric(books[column], errors="coerce")
 
-    books["ratings_count"] = pd.to_numeric(
-        books["ratings_count"], errors="coerce"
-    )
-
-    books["original_publication_year"] = pd.to_numeric(
-        books["original_publication_year"], errors="coerce"
-    )
-
-    st.subheader("🔎 Search for a book")
-
-    search = st.text_input(
-        "Enter book title or author",
-        placeholder="Search by title or author..."
-    )
-
-    filtered_books = books.copy()
-
-    if search:
-        filtered_books = filtered_books[
-            filtered_books["title"].fillna("").str.contains(
-                search, case=False, na=False
-            )
-            |
-            filtered_books["authors"].fillna("").str.contains(
-                search, case=False, na=False
-            )
+    filtered = books
+    search = st.text_input("Search by title or author", placeholder="For example: Harry Potter")
+    if search.strip():
+        title = filtered.get("title", pd.Series("", index=filtered.index)).fillna("").astype(str)
+        authors = filtered.get("authors", pd.Series("", index=filtered.index)).fillna("").astype(str)
+        filtered = filtered[
+            title.str.contains(search, case=False, na=False, regex=False)
+            | authors.str.contains(search, case=False, na=False, regex=False)
         ]
 
-    st.subheader("⚙️ Filters")
+    if "language_code" in books.columns:
+        languages = sorted(books["language_code"].dropna().astype(str).unique())
+        selected_languages = st.multiselect("Language", languages)
+        if selected_languages:
+            filtered = filtered[filtered["language_code"].isin(selected_languages)]
 
-    languages = sorted(
-        books["language_code"].dropna().unique().tolist()
-    )
+    if "average_rating" in filtered.columns:
+        minimum_rating = st.slider("Minimum average rating", 0.0, 5.0, 0.0, 0.5)
+        filtered = filtered[filtered["average_rating"].fillna(0) >= minimum_rating]
 
-    selected_languages = st.multiselect(
-        "Select language", languages
-    )
-
-    if selected_languages:
-        filtered_books = filtered_books[
-            filtered_books["language_code"].isin(selected_languages)
-        ]
-
-    min_rating = st.slider(
-        "Minimum average rating",
-        0.0, 5.0, 0.0, 0.5
-    )
-
-    filtered_books = filtered_books[
-        filtered_books["average_rating"] >= min_rating
-    ]
-
-    sort_option = st.selectbox(
-        "Sort books by",
-        ["Highest rating", "Most rated", "Publication year", "Title"]
-    )
-
-    if sort_option == "Highest rating":
-        filtered_books = filtered_books.sort_values(
-            "average_rating", ascending=False
+    sort_options = {
+        "Highest rating": "average_rating",
+        "Most rated": "ratings_count",
+        "Newest publication": "original_publication_year",
+        "Title A–Z": "title",
+    }
+    available_sorts = [label for label, column in sort_options.items() if column in filtered.columns]
+    if available_sorts:
+        selected_sort = st.selectbox("Sort results", available_sorts)
+        sort_column = sort_options[selected_sort]
+        filtered = filtered.sort_values(
+            sort_column,
+            ascending=selected_sort == "Title A–Z",
+            na_position="last",
         )
-    elif sort_option == "Most rated":
-        filtered_books = filtered_books.sort_values(
-            "ratings_count", ascending=False
-        )
-    elif sort_option == "Publication year":
-        filtered_books = filtered_books.sort_values(
-            "original_publication_year", ascending=False
-        )
+
+    first, second = st.columns(2)
+    first.metric("Books found", f"{len(filtered):,}")
+    if "average_rating" in filtered.columns:
+        mean_rating = filtered["average_rating"].mean()
+        second.metric("Average rating", f"{mean_rating:.2f} / 5" if pd.notna(mean_rating) else "N/A")
     else:
-        filtered_books = filtered_books.sort_values("title")
+        second.metric("Average rating", "N/A")
 
-    st.divider()
-    st.subheader("📖 Search Results")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.metric("Books found", len(filtered_books))
-
-    with col2:
-        average = filtered_books["average_rating"].mean()
-        st.metric(
-            "Average rating",
-            f"{average:.2f} / 5" if pd.notna(average) else "0"
-        )
-
-    if filtered_books.empty:
-        st.warning("No books found.")
+    if filtered.empty:
+        st.warning("No books match these search criteria.")
         return
 
     display_columns = [
-        "title", "authors", "original_publication_year",
-        "average_rating", "ratings_count", "language_code"
+        column
+        for column in (
+            "title", "authors", "original_publication_year",
+            "average_rating", "ratings_count", "language_code",
+        )
+        if column in filtered.columns
     ]
+    st.dataframe(filtered[display_columns].head(500), use_container_width=True, hide_index=True)
+    st.caption("Showing up to 500 rows. Refine the filters to narrow the results.")
 
-    st.dataframe(
-        filtered_books[display_columns],
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.divider()
-    st.subheader("📘 Book Details")
-
+    if "title" not in filtered.columns:
+        return
+    st.subheader("Book details")
     selected_index = st.selectbox(
         "Choose a book",
-        filtered_books.index,
-        format_func=lambda x: str(filtered_books.loc[x, "title"])
+        filtered.index,
+        format_func=lambda index: str(filtered.loc[index, "title"]),
     )
-
-    selected_book = filtered_books.loc[selected_index]
-
-    col1, col2 = st.columns([1, 2])
-
-    with col1:
-        image_url = selected_book.get("image_url")
-
+    selected_book = filtered.loc[selected_index]
+    image_url = selected_book.get("image_url")
+    left, right = st.columns([1, 3])
+    with left:
         if pd.notna(image_url) and str(image_url).startswith("http"):
-            st.image(image_url, width=200)
+            st.image(image_url, use_container_width=True)
         else:
-            st.info("No image available.")
-
-    with col2:
-        st.markdown(f"### {selected_book['title']}")
-        st.write("*Author:*", selected_book["authors"])
-        st.write("*Publication year:*",
-                 selected_book["original_publication_year"])
-        st.write("*Average rating:*", selected_book["average_rating"])
-        st.write("*Number of ratings:*", selected_book["ratings_count"])
-        st.write("*Language:*", selected_book["language_code"])
+            st.info("No cover image available.")
+    with right:
+        st.subheader(str(selected_book["title"]))
+        for label, column in (
+            ("Author(s)", "authors"),
+            ("Publication year", "original_publication_year"),
+            ("Average rating", "average_rating"),
+            ("Ratings count", "ratings_count"),
+            ("Language", "language_code"),
+        ):
+            if column in selected_book.index:
+                value = selected_book[column]
+                st.write(f"**{label}:**", value if pd.notna(value) else "Unknown")
